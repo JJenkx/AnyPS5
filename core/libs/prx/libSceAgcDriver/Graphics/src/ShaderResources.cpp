@@ -4644,20 +4644,61 @@ bool ShaderResources::Revalidate(std::span<const CompiledShader> shaders, ProofR
     }
     if (EpochProofs() && !perUseTextures) {
         const auto epoch = GuestMemory::CollectEpoch();
-        const auto proof = GuestMemory::ProofSerial();
+        const auto proof = [&] {
+            auto stamp = GuestMemory::ProofStamp(0, 0);
+            for (const auto& region : directRegions) stamp = std::max(stamp, GuestMemory::ProofStamp(region.begin, static_cast<std::size_t>(region.end - region.begin)));
+            for (const auto& range : describedRanges) {
+                stamp = std::max(stamp, GuestMemory::ProofStamp(range.address, static_cast<std::size_t>(range.bytes)));
+                if (range.dccAddress != 0) stamp = std::max(stamp, GuestMemory::ProofStamp(range.dccAddress, DccKeyBytes(range.bytes)));
+            }
+            for (const auto& image : storageTextures) {
+                if (image == nullptr) continue;
+                stamp = std::max(stamp, GuestMemory::ProofStamp(image->Descriptor().baseAddress, static_cast<std::size_t>(image->GuestBytes())));
+                if (image->Descriptor().dccAddress != 0) stamp = std::max(stamp, GuestMemory::ProofStamp(image->Descriptor().dccAddress, DccKeyBytes(image->GuestBytes())));
+            }
+            return stamp;
+        }();
         const auto pending = StorageTexture::PendingSerial();
         const auto retired = RetiredImportSerial();
-        if (epoch != 0 && provedEpoch == epoch && provedProof == proof && provedPending == pending && provedRetired == retired) {
-            static const bool verify = std::getenv("APS5_VERIFY_DRAW_PIPELINE") != nullptr;
-            thread_local std::uint64_t reuses = 0;
-            if (verify && ++reuses % 64u == 0u) {
-                const bool ok = revalidateFull(shaders, report);
-                noteEpochProof(true, true, !ok);
-                return ok;
+        if (epoch != 0 && provedEpoch == epoch && provedProof == proof && provedRetired == retired) {
+            bool pendingOk = provedPending == pending;
+            if (!pendingOk) {
+                pendingOk = true;
+                for (const auto& region : directRegions) {
+                    if (!StorageTexture::PendingClear(region.begin, static_cast<std::size_t>(region.end - region.begin))) {
+                        pendingOk = false;
+                        break;
+                    }
+                }
+                for (const auto& range : describedRanges) {
+                    if (!pendingOk) break;
+                    if (!StorageTexture::PendingClear(range.address, static_cast<std::size_t>(range.bytes)) || (range.dccAddress != 0 && !StorageTexture::PendingClear(range.dccAddress, DccKeyBytes(range.bytes)))) {
+                        pendingOk = false;
+                        break;
+                    }
+                }
+                for (const auto& image : storageTextures) {
+                    if (!pendingOk) break;
+                    if (image == nullptr) continue;
+                    if (!StorageTexture::PendingClear(image->Descriptor().baseAddress, static_cast<std::size_t>(image->GuestBytes())) || (image->Descriptor().dccAddress != 0 && !StorageTexture::PendingClear(image->Descriptor().dccAddress, DccKeyBytes(image->GuestBytes())))) {
+                        pendingOk = false;
+                        break;
+                    }
+                }
+                if (pendingOk) provedPending = pending;
             }
-            if (report != nullptr) *report = {ProofPath::Full, ProofFailure::None};
-            noteEpochProof(true, false, false);
-            return true;
+            if (pendingOk) {
+                static const bool verify = std::getenv("APS5_VERIFY_DRAW_PIPELINE") != nullptr;
+                thread_local std::uint64_t reuses = 0;
+                if (verify && ++reuses % 64u == 0u) {
+                    const bool ok = revalidateFull(shaders, report);
+                    noteEpochProof(true, true, !ok);
+                    return ok;
+                }
+                if (report != nullptr) *report = {ProofPath::Fast, ProofFailure::None};
+                noteEpochProof(true, false, false);
+                return true;
+            }
         }
         const bool ok = revalidateFull(shaders, report);
         noteEpochProof(false, false, false);
