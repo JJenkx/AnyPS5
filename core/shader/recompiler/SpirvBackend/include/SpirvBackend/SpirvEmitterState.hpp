@@ -59,6 +59,7 @@ struct ImageSampleLayout {
 
 struct F32NanSource {
     std::uint32_t bits = 0;
+    std::uint32_t magnitude = 0;
     std::uint32_t nan = 0;
 };
 

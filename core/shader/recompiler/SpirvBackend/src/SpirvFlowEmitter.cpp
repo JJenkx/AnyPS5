@@ -1042,8 +1042,7 @@ bool EmitNanRegion(SpirvValueEmitContext& ctx, const std::vector<const IrValue*>
     auto magnitude = ConstantU32(state, 0u);
     const auto accumulate = [&](const IrValue* value) {
         const auto native = ctx.Def(value);
-        const auto word = value->Type() == IrType::F32 ? Unary(state, spv::OpBitcast, TypeU32(state), native) : native;
-        const auto bits = Binary(state, spv::OpBitwiseAnd, TypeU32(state), word, ConstantU32(state, 0x7fffffffu));
+        const auto bits = EmitF32NanSource(state, native, value->Type() == IrType::F32).magnitude;
         magnitude = EmitMinMaxU32Value(state, magnitude, bits, true);
     };
     if (entryGuard) {
@@ -1492,23 +1491,16 @@ std::uint32_t EmitNanPropagateF32(SpirvValueEmitContext& ctx, const IrValue& ins
     const auto bits = Unary(state, spv::OpBitcast, u32, result);
     const auto resultNan = isNan(bits);
     if (!anySource) return Unary(state, spv::OpBitcast, TypeF32(state), Select(state, u32, resultNan, ConstantU32(state, 0xffc00000u), bits));
-    if (state.f32NanSourceLabel != state.currentLabel) {
-        state.f32NanSources.clear();
-        state.f32NanSourceLabel = state.currentLabel;
-    }
-    const auto classifySource = [&](std::uint32_t index) -> F32NanSource {
-        const IrValue* source = inst.Argument(3u + index)->Resolve();
+    const auto classifySource = [&](std::uint32_t index) {
+        const auto* source = inst.Argument(3u + index)->Resolve();
         if (source->HasImmediate()) {
             const auto sourceBits = ConstantU32(state, source->ImmediateU32());
-            return {sourceBits, isNan(sourceBits)};
+            return std::pair{sourceBits, isNan(sourceBits)};
         }
-        const auto value = sources[index];
-        const auto [entry, inserted] = state.f32NanSources.try_emplace(value);
-        if (inserted) {
-            const auto sourceBits = Unary(state, spv::OpBitcast, u32, value);
-            entry->second = {sourceBits, isNan(sourceBits)};
-        }
-        return entry->second;
+        const bool hasBits = source->Opcode() == IrOpcode::BitCastF32U32;
+        const auto value = hasBits ? ctx.Def(source->Argument(0)) : sources[index];
+        auto& raw = EmitF32NanSource(state, value, !hasBits);
+        return std::pair{raw.bits, EmitF32NanPredicate(state, raw)};
     };
     auto propagated = ConstantU32(state, 0xffc00000u);
     const bool guardedAddend = count == 3u && !(inst.Argument(2)->Resolve()->HasImmediate() && !inst.Argument(2)->Resolve()->ImmediateBool());
