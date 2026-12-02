@@ -517,7 +517,11 @@ public:
     void Keep() {
         if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Device() == context.device) {
             recorder->Keep(shared_from_this());
-            recorder->KeepBytes(this, allocationBytes + guestColorBaseline.size());
+            const auto bytes = static_cast<std::size_t>(allocationBytes) + guestColorBaseline.size();
+            if (!active->load(std::memory_order_acquire) || chargedBytes != bytes) {
+                recorder->KeepBytes(this, bytes);
+                chargedBytes = bytes;
+            }
         }
     }
 
@@ -1034,6 +1038,7 @@ private:
     VkImageView uintStorageView = VK_NULL_HANDLE;
     bool storageWritten = false;
     VkDeviceSize allocationBytes = 0;
+    std::size_t chargedBytes = 0;
     std::optional<GuestMemory::UnchangedQuery> fmaskRange;
     std::map<std::array<std::uint32_t, 5>, std::unique_ptr<Texture>> fmaskTextures;
     std::map<std::array<std::uint32_t, 5>, std::shared_ptr<Texture>> textures;
