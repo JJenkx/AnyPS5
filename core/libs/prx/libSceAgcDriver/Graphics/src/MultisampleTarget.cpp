@@ -468,6 +468,7 @@ public:
 
     void makeStorable(Recorder& recorder) {
         if ((usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0) return;
+        recorder.KeepBytes(this, chargedBytes);
         const auto storable = allocate(usage | VK_IMAGE_USAGE_STORAGE_BIT, storageFlags);
         const auto source = image;
         recordToGeneral(recorder.Commands(), storable.image);
@@ -512,6 +513,10 @@ public:
             texture = std::make_unique<Texture>(context, *context.detiler, snapshot, components, bytes);
         }
         return {shared_from_this(), texture.get()};
+    }
+
+    void ChargeRetired(Recorder& recorder) {
+        if (recorder.Device() == context.device && recorder.Recording()) recorder.KeepBytes(this, chargedBytes);
     }
 
     void Keep() {
@@ -1557,7 +1562,12 @@ std::vector<std::shared_ptr<MultisampleTarget>>& targets() {
 }
 
 void discardRetiredTargets() {
-    std::erase_if(targets(), [](const auto& target) { return !target->active->load(std::memory_order_acquire); });
+    auto* recorder = GuestMemory::GpuMutex().HeldByThisThread() ? Recorder::Active() : nullptr;
+    std::erase_if(targets(), [&](const auto& target) {
+        if (target->active->load(std::memory_order_acquire)) return false;
+        if (recorder != nullptr && target.use_count() > 1) target->ChargeRetired(*recorder);
+        return true;
+    });
 }
 
 template<class Visit>
