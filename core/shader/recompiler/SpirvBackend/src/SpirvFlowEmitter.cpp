@@ -1492,6 +1492,24 @@ std::uint32_t EmitNanPropagateF32(SpirvValueEmitContext& ctx, const IrValue& ins
     const auto bits = Unary(state, spv::OpBitcast, u32, result);
     const auto resultNan = isNan(bits);
     if (!anySource) return Unary(state, spv::OpBitcast, TypeF32(state), Select(state, u32, resultNan, ConstantU32(state, 0xffc00000u), bits));
+    if (state.f32NanSourceLabel != state.currentLabel) {
+        state.f32NanSources.clear();
+        state.f32NanSourceLabel = state.currentLabel;
+    }
+    const auto classifySource = [&](std::uint32_t index) -> F32NanSource {
+        const IrValue* source = inst.Argument(3u + index)->Resolve();
+        if (source->HasImmediate()) {
+            const auto sourceBits = ConstantU32(state, source->ImmediateU32());
+            return {sourceBits, isNan(sourceBits)};
+        }
+        const auto value = sources[index];
+        const auto [entry, inserted] = state.f32NanSources.try_emplace(value);
+        if (inserted) {
+            const auto sourceBits = Unary(state, spv::OpBitcast, u32, value);
+            entry->second = {sourceBits, isNan(sourceBits)};
+        }
+        return entry->second;
+    };
     auto propagated = ConstantU32(state, 0xffc00000u);
     const bool guardedAddend = count == 3u && !(inst.Argument(2)->Resolve()->HasImmediate() && !inst.Argument(2)->Resolve()->ImmediateBool());
     const auto repeatsEarlier = [&](std::uint32_t index) {
@@ -1502,9 +1520,8 @@ std::uint32_t EmitNanPropagateF32(SpirvValueEmitContext& ctx, const IrValue& ins
     };
     for (auto index = count; index-- > 0u;) {
         if (!mayBeNan(index) || repeatsEarlier(index)) continue;
-        const IrValue* source = inst.Argument(3u + index)->Resolve();
-        const auto sourceBits = source->HasImmediate() ? ConstantU32(state, source->ImmediateU32()) : Unary(state, spv::OpBitcast, u32, sources[index]);
-        auto selected = isNan(sourceBits);
+        const auto [sourceBits, sourceNan] = classifySource(index);
+        auto selected = sourceNan;
         if (guardedAddend && index == 2u) selected = Binary(state, spv::OpLogicalAnd, boolean, selected, Unary(state, spv::OpLogicalNot, boolean, invalid));
         propagated = Select(state, u32, selected, sourceBits, propagated);
     }
