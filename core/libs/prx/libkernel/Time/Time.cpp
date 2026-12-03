@@ -24,6 +24,7 @@
 #include <ctime>
 #include <functional>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -135,9 +136,8 @@ GuestClockPause& ClockPause() {
 struct HostStall {
     std::mutex mutex;
     TimedWait::Condition ended;
-    unsigned depth = 0;
-    std::uint64_t begun = 0;
-    std::uint64_t finished = 0;
+    std::map<std::uint64_t, std::uint64_t> active;
+    std::uint64_t nextTicket = 0;
 };
 
 HostStall& Stall() {
@@ -181,20 +181,20 @@ extern "C" void KernelPauseGuestClock_nid_no_patch() {
     pause.sequence.fetch_add(1);
 }
 
-extern "C" void KernelBeginHostStall_nid_no_patch() {
+extern "C" std::uint64_t KernelBeginHostStall_nid_no_patch() {
+    if (!HoldSleepsForHostStalls()) return 0;
     auto& stall = Stall();
     std::lock_guard lock(stall.mutex);
-    ++stall.depth;
-    ++stall.begun;
+    const auto ticket = ++stall.nextTicket;
+    stall.active.emplace(ticket, TimedWait::NowNanos());
+    return ticket;
 }
 
-extern "C" void KernelEndHostStall_nid_no_patch() {
+extern "C" void KernelEndHostStall_nid_no_patch(std::uint64_t ticket) {
+    if (ticket == 0) return;
     auto& stall = Stall();
     std::lock_guard lock(stall.mutex);
-    if (stall.depth == 0) return;
-    --stall.depth;
-    ++stall.finished;
-    stall.ended.NotifyAll();
+    if (stall.active.erase(ticket) != 0) stall.ended.NotifyAll();
 }
 
 extern "C" void KernelResumeGuestClock_nid_no_patch() {
@@ -439,12 +439,15 @@ void KernelTraceWait_nid_postfix(const char* kind, const void* caller, std::uint
     for (auto& [name, s] : sites) s = Site{};
 }
 
-static void HoldForHostStall(std::uint64_t nanos, bool cancellable) {
-    if (nanos < HELD_SLEEP_NANOS || !HoldSleepsForHostStalls()) return;
+static std::uint64_t SleepDeadline(std::uint64_t nanos) {
+    const auto now = TimedWait::NowNanos();
+    return now + std::min(nanos, std::numeric_limits<std::uint64_t>::max() - now);
+}
+
+static void HoldForHostStall(std::uint64_t deadline, bool cancellable) {
     auto& stall = Stall();
     std::unique_lock lock(stall.mutex);
-    const auto open = stall.begun;
-    while (stall.depth != 0 && stall.finished < open) {
+    while (!stall.active.empty() && stall.active.begin()->second <= deadline) {
         if (!cancellable) {
             stall.ended.Wait(lock);
             continue;
@@ -460,24 +463,30 @@ static void CancellableSleep(std::uint64_t nanos) {
     if (nanos <= SleepWake::MAX_WAKEABLE_NANOS) {
         SleepWake::Sleep(nanos);
     } else {
-        const auto now = TimedWait::NowNanos();
-        const auto deadline = now + std::min(nanos, std::numeric_limits<std::uint64_t>::max() - now);
-        std::mutex mutex;
-        TimedWait::Condition condition;
-        std::unique_lock lock(mutex);
-        while (!ThreadCancel::Requested() && TimedWait::NowNanos() < deadline) {
-            ThreadCancel::Wait(condition, lock, deadline);
+        const auto deadline = SleepDeadline(nanos);
+        {
+            std::mutex mutex;
+            TimedWait::Condition condition;
+            std::unique_lock lock(mutex);
+            while (!ThreadCancel::Requested() && TimedWait::NowNanos() < deadline) {
+                ThreadCancel::Wait(condition, lock, deadline);
+            }
         }
+        if (nanos >= HELD_SLEEP_NANOS && HoldSleepsForHostStalls()) HoldForHostStall(deadline, true);
     }
-    HoldForHostStall(nanos, true);
     errno = savedErrno;
     ThreadCancel::Check();
 }
 
 static void SleepUntilComplete(std::uint64_t nanos) {
     ThreadCancel::Check();
-    SleepWake::Sleep(nanos);
-    HoldForHostStall(nanos, false);
+    if (nanos >= HELD_SLEEP_NANOS && HoldSleepsForHostStalls()) {
+        const auto deadline = SleepDeadline(nanos);
+        SleepWake::SleepUntil(deadline);
+        HoldForHostStall(deadline, false);
+    } else {
+        SleepWake::Sleep(nanos);
+    }
     ThreadCancel::Check();
 }
 

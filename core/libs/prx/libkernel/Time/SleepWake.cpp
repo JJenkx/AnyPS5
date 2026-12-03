@@ -50,6 +50,11 @@ void Sleep(std::uint64_t nanos) {
     state.lastSleepEndNanos = TimedWait::NowNanos();
 }
 
+void SleepUntil(std::uint64_t deadline) {
+    TimedWait::SleepUntil(deadline);
+    State().lastSleepEndNanos = TimedWait::NowNanos();
+}
+
 }
 
 extern "C" {

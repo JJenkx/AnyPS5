@@ -13,17 +13,15 @@ inline void MarkGuestBlockingThread() {
 
 class Scope {
 public:
-    explicit Scope(bool enabled = true) : active(enabled && guestBlocking) {
-        if (active) KernelBeginHostStall_nid_no_patch();
-    }
+    explicit Scope(bool enabled = true) : ticket(enabled && guestBlocking ? KernelBeginHostStall_nid_no_patch() : 0) {}
     ~Scope() {
-        if (active) KernelEndHostStall_nid_no_patch();
+        if (ticket != 0) KernelEndHostStall_nid_no_patch(ticket);
     }
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
 
 private:
-    const bool active;
+    const std::uint64_t ticket;
 };
 
 }
