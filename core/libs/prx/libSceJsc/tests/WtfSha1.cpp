@@ -32,7 +32,6 @@
 #endif
 
 using Jsc::WtfAbi::CStringBuffer;
-using Jsc::WtfAbi::CStringBuffer;
 using Jsc::WtfAbi::OptionalCString;
 using Jsc::WtfAbi::OptionalSHA1Digest;
 using Jsc::WtfAbi::OwnedCString;

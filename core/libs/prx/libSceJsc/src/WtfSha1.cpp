@@ -457,8 +457,8 @@ void APS5_VABI _ZN3WTF11Persistence5CoderISt5arrayIhLm20EEE6encodeERNS0_7Encoder
         header.size += static_cast<unsigned>(value.size());
         AddBytes(sha1, reinterpret_cast<const std::uint8_t*>(&DataSalt), sizeof(DataSalt));
         AddBytes(sha1, value.data(), value.size());
-        headerWrite.WriteOrThrow(&header, name + ": unwritable encoder");
         sha1Write.WriteOrThrow(&sha1, name + ": unwritable encoder");
+        headerWrite.WriteOrThrow(&header, name + ": unwritable encoder");
         nextBufferGuard.Release();
         if (reinterpret_cast<std::uintptr_t>(oldBuffer) != inlineBufferAddress) allocator->deallocate(oldBuffer);
         return;
@@ -535,8 +535,8 @@ Jsc::WtfAbi::OptionalCString* APS5_VABI _ZN3WTF11Persistence5CoderINS_7CStringEE
 
     output.value.buffer = buffer;
     output.hasValue = true;
-    resultWrite.WriteOrThrow(&output, name + ": unwritable return storage");
     decoderWrite.WriteOrThrow(&localDecoder, name + ": unwritable decoder");
+    resultWrite.WriteOrThrow(&output, name + ": unwritable return storage");
     storageGuard.Release();
     return result;
 }
@@ -604,8 +604,8 @@ Jsc::WtfAbi::OptionalString* APS5_VABI _ZN3WTF11Persistence5CoderINS_6StringEE6d
 
     output.value = string;
     output.hasValue = true;
-    resultWrite.WriteOrThrow(&output, name + ": unwritable return storage");
     decoderWrite.WriteOrThrow(&localDecoder, name + ": unwritable decoder");
+    resultWrite.WriteOrThrow(&output, name + ": unwritable return storage");
     storageGuard.Release();
     return result;
 }
