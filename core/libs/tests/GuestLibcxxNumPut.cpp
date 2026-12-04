@@ -855,6 +855,29 @@ void TestClassicLocale() {
     _ZNSt3__19basic_iosIcNS_11char_traitsIcEEED2Ev_nid_postfix(&stream.ios);
 }
 
+
+void TestSingleFacetLocales() {
+    PunctuatedLocale facets;
+    auto onlyPunct = Install(Classic(), &facets.numpunct.base, _ZNSt3__18numpunctIcE2idE_nid_postfix);
+    Buffer buffer;
+    InitBuffer(buffer);
+    Stream stream;
+    InitStream(stream, &buffer, onlyPunct);
+    stream.ios.base.flags = Fixed;
+    stream.ios.base.precision = 2;
+    InsertDouble(stream, 1234.5);
+    RequireText(buffer.sent, "1.234,50");
+    Require(stream.ios.base.state == 0);
+    _ZNSt3__16localeD1Ev_nid_postfix(&onlyPunct);
+
+    buffer = Buffer{};
+    InitBuffer(buffer);
+    InitStream(stream, &buffer, facets.withCtype);
+    InsertInt(stream, -42);
+    RequireText(buffer.sent, "~42");
+    Require(stream.ios.base.state == 0);
+}
+
 }
 
 int main() {
@@ -870,6 +893,7 @@ int main() {
     TestGuestFacet();
     TestStreamFailures();
     TestClassicLocale();
+    TestSingleFacetLocales();
     std::puts("libc++ num_put tests passed");
     return 0;
 }

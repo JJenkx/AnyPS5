@@ -184,4 +184,10 @@ LibcxxFacet* APS5_VABI _ZNKSt3__16locale9use_facetERNS0_2idE_nid_postfix(const L
     return facet;
 }
 
+const LibcxxFacet* LibcxxFacetWithClassicFallback_nid_no_patch(const LibcxxLocale* self, LibcxxLocaleId* id) {
+    const auto* facet = FacetAt(self, id);
+    if (facet == nullptr) __cxa_bad_cast_nid_postfix();
+    return facet == &unprovidedFacet ? nullptr : facet;
+}
+
 }

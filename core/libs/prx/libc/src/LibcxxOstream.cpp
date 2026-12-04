@@ -248,16 +248,12 @@ LibcxxLocale LocaleOf(const LibcxxIosBase* ios) {
     return locale;
 }
 
-bool IsClassic(const LibcxxLocale& locale) {
-    return _ZNKSt3__16localeeqERKS0__nid_postfix(&locale, _ZNSt3__16locale7classicEv_nid_postfix());
-}
-
 const LibcxxFacet* Ctype(const LibcxxLocale& locale) {
-    return IsClassic(locale) ? nullptr : _ZNKSt3__16locale9use_facetERNS0_2idE_nid_postfix(&locale, &_ZNSt3__15ctypeIcE2idE_nid_postfix);
+    return LibcxxFacetWithClassicFallback_nid_no_patch(&locale, &_ZNSt3__15ctypeIcE2idE_nid_postfix);
 }
 
 const LibcxxFacet* Numpunct(const LibcxxLocale& locale) {
-    return IsClassic(locale) ? nullptr : _ZNKSt3__16locale9use_facetERNS0_2idE_nid_postfix(&locale, &_ZNSt3__18numpunctIcE2idE_nid_postfix);
+    return LibcxxFacetWithClassicFallback_nid_no_patch(&locale, &_ZNSt3__18numpunctIcE2idE_nid_postfix);
 }
 
 char Widen(const LibcxxFacet* ctype, char value) {
