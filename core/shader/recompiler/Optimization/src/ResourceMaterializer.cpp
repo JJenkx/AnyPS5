@@ -1343,9 +1343,13 @@ private:
             const auto position = ImageTableAbi::ScalarBufferDword(offset, immediate, records.size);
             return position.has_value() ? std::optional<std::uint64_t>(records.base + *position) : std::nullopt;
         };
+        std::uint32_t current = 0;
+        std::uint32_t lastTaken = NoRecord;
         const auto take = [&](std::uint64_t address, std::uint32_t words) {
             const auto runEnd = runs.empty() ? 0u : runs.back().first + static_cast<std::uint64_t>(runs.back().second) * 4u;
-            if (!runs.empty() && address >= runEnd && (address == runEnd || (address - runEnd <= RunGapBytes && (address - runEnd) % 4u == 0u && ((runEnd - 1u) & ~(PageBytes - 1u)) == ((address + static_cast<std::uint64_t>(words) * 4u - 1u) & ~(PageBytes - 1u))))) {
+            const bool neighbour = lastTaken != NoRecord && (lastTaken == current || lastTaken + 1u == current);
+            lastTaken = current;
+            if (!runs.empty() && address >= runEnd && (address == runEnd || (neighbour && address - runEnd <= RunGapBytes && (address - runEnd) % 4u == 0u && ((runEnd - 1u) & ~(PageBytes - 1u)) == ((address + static_cast<std::uint64_t>(words) * 4u - 1u) & ~(PageBytes - 1u))))) {
                 const auto gap = static_cast<std::uint32_t>((address - runEnd) / 4u);
                 runs.back().second += gap + words;
                 total += gap;
@@ -1361,6 +1365,7 @@ private:
         const auto last = (column.dwordCount - 1u) * 4u;
         for (std::uint32_t record = 0; record < records.keys; record++) {
             if (records.states[record] != RecordState::Read) continue;
+            current = record;
             const auto offset = column.addend + record * column.stride;
             if (offset >= column.foldedAddend && offset > 0xffffffffu - column.foldedCarry) {
                 records.states[record] = RecordState::Carried;
