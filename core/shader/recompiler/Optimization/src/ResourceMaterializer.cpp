@@ -877,6 +877,7 @@ public:
 
 private:
     static constexpr std::uint64_t PageBytes = 4096u;
+    static constexpr std::uint64_t RunGapBytes = 64u;
     static constexpr std::uint32_t NoRecord = std::numeric_limits<std::uint32_t>::max();
     std::vector<std::pair<std::uint64_t, std::uint32_t>> pointerSlots;
     mutable std::uint32_t indirectDwords = 0;
@@ -1343,8 +1344,11 @@ private:
             return position.has_value() ? std::optional<std::uint64_t>(records.base + *position) : std::nullopt;
         };
         const auto take = [&](std::uint64_t address, std::uint32_t words) {
-            if (!runs.empty() && address > runs.back().first && address - runs.back().first == static_cast<std::uint64_t>(runs.back().second) * 4u) {
-                runs.back().second += words;
+            const auto runEnd = runs.empty() ? 0u : runs.back().first + static_cast<std::uint64_t>(runs.back().second) * 4u;
+            if (!runs.empty() && address >= runEnd && (address == runEnd || (address - runEnd <= RunGapBytes && (address - runEnd) % 4u == 0u && ((runEnd - 1u) & ~(PageBytes - 1u)) == ((address + static_cast<std::uint64_t>(words) * 4u - 1u) & ~(PageBytes - 1u))))) {
+                const auto gap = static_cast<std::uint32_t>((address - runEnd) / 4u);
+                runs.back().second += gap + words;
+                total += gap;
             } else {
                 runs.emplace_back(address, words);
             }
