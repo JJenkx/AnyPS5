@@ -1095,6 +1095,10 @@ void* APS5_VABI _ZNSt3__113basic_filebufIcNS_11char_traitsIcEEE5closeEv_nid_post
         throw std::invalid_argument("libc++ filebuf: invalid setbuf method");
 
     const auto closeFile = [&] {
+        auto lease = AcquireFileStreamLease_nid_no_patch(state.file);
+        std::unique_lock<std::recursive_mutex> gate;
+        if (lease.Valid()) gate = std::unique_lock<std::recursive_mutex>(*lease.Gate());
+        const auto* const native = lease.Valid() ? state.file->RawHandle_nid_no_patch() : nullptr;
         {
             const GuestArena::HostWrite access(&buffer->file, sizeof(buffer->file));
             if (!access.Open() || !GuestWritable_nid_no_patch(&buffer->file, sizeof(buffer->file)))
@@ -1105,7 +1109,22 @@ void* APS5_VABI _ZNSt3__113basic_filebufIcNS_11char_traitsIcEEE5closeEv_nid_post
             FileStream* const empty = nullptr;
             std::memcpy(&buffer->file, &empty, sizeof(empty));
         }
-        return fclose_nid_postfix(state.file);
+        try {
+            return fclose_nid_postfix(state.file);
+        } catch (...) {
+            const int closeError = errno;
+            if (native && state.file->RawHandle_nid_no_patch() == native) {
+                try {
+                    const GuestArena::HostWrite access(&buffer->file, sizeof(buffer->file));
+                    FileStream* current = nullptr;
+                    if (access.Open() && GuestCopyIn_nid_no_patch(&current, &buffer->file, sizeof(current)) && !current)
+                        static_cast<void>(GuestCopyOut_nid_no_patch(&buffer->file, &state.file, sizeof(state.file)));
+                } catch (...) {
+                }
+            }
+            errno = closeError;
+            throw;
+        }
     };
 
     int syncResult;

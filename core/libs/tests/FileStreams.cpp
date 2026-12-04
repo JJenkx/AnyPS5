@@ -850,6 +850,28 @@ static void CheckLibcxxFilebufClose(const std::string& base) {
         rethrown = std::strcmp(error.what(), "filebuf sync fixture") == 0;
     }
     Require(rethrown && buffer.file == nullptr && buffer.calls == 1);
+
+    for (const bool syncThrows : {false, true}) {
+        FilebufCloseFixture retry{&table};
+        auto* const stream = fopen_nid_postfix(path.c_str(), "wb");
+        Require(stream != nullptr);
+        retry.file = stream;
+        retry.throwFromSync = syncThrows;
+        LibcRegisterClosedDescriptors_nid_no_patch([](int) -> void* {
+            throw std::runtime_error("filebuf close preparation fixture");
+        }, nullptr);
+        bool expectedException = false;
+        try {
+            close(&retry);
+        } catch (const std::runtime_error& error) {
+            expectedException = std::strcmp(error.what(), syncThrows ? "filebuf sync fixture" : "filebuf close preparation fixture") == 0;
+        }
+        LibcRegisterClosedDescriptors_nid_no_patch(nullptr, nullptr);
+        Require(expectedException && retry.file == stream && retry.calls == 1);
+        retry.calls = 0;
+        retry.throwFromSync = false;
+        Require(close(&retry) == &retry && retry.file == nullptr && retry.calls == 2);
+    }
     Require(std::remove(path.c_str()) == 0);
 }
 
