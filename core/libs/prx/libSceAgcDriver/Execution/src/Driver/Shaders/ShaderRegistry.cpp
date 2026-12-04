@@ -902,6 +902,10 @@ void ReportPreparedAtUse(const ShaderSnapshot& snapshot, const ShaderRecompiler:
         return;
     }
     if (!snapshot.header.empty()) {
+        if (request.context.compute && request.context.compute->PartialGroups()) {
+            APS5_LOG_OUT_DEBUG("Compute shader 0x%llx dispatches a partial workgroup; preparing its partial-workgroup variant at dispatch", static_cast<unsigned long long>(snapshot.codeAddress));
+            return;
+        }
         if (!snapshot.prepared->deferred && snapshot.prepared->resolving == 0) APS5_LOG_ERR("Shader 0x%llx stage %u has no artifact prepared at registration for the state of this draw or dispatch; preparing it at use", static_cast<unsigned long long>(request.shader.codeAddress), static_cast<std::uint32_t>(request.shader.stage));
         return;
     }
@@ -2095,10 +2099,7 @@ std::vector<PreparedShaders::Entry> PrepareRegistered(RegisteredPreparation& pla
             APS5_LOG_OUT("shader library prebuild skipped: %s", error.what());
         }
     }
-    if (request.context.compute) {
-        request.context.compute->partialThreads = {1, 1, 1};
-        append();
-    } else if (request.context.pixel) {
+    if (request.context.pixel) {
         request.layout.pushConstantSizeBytes = 0;
         append();
     }

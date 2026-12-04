@@ -1496,11 +1496,11 @@ public:
         return allocation + index * BlockBytes;
     }
 
-    void Check(std::size_t index, const std::string& label) const {
+    void Check(std::size_t index, const std::string& label, std::size_t threads = NarrowConstantStoreFixture::Threads) const {
         using namespace NarrowConstantStoreFixture;
         const auto* output = Block(index);
         for (std::size_t offset = 0; offset < BlockBytes; ++offset) {
-            const auto expected = offset < Threads * LaneBytes ? ExpectedLane[offset % LaneBytes] : Fill;
+            const auto expected = offset < threads * LaneBytes ? ExpectedLane[offset % LaneBytes] : Fill;
             if (output[offset] != expected) throw std::runtime_error(label + ": byte " + std::to_string(offset) + " is " + std::to_string(output[offset]) + ", expected " + std::to_string(expected));
         }
     }
@@ -1509,6 +1509,45 @@ private:
     std::size_t bytes;
     std::uint8_t* allocation = nullptr;
 };
+
+void PartialWorkgroupPreparation() {
+    using namespace NarrowConstantStoreFixture;
+    using namespace AgcDriver::DriverDetail;
+    NarrowStoreHeader header;
+    RegisterNarrowStore(header);
+    AwaitRegistrationPreparation();
+    const auto registry = Driver::Get().RegisteredShaders();
+    Require(registry != nullptr, "compute registration published no registry");
+    const auto snapshot = RegisteredHeader(*registry, &header.shader);
+    Require(snapshot != nullptr, "compute registration published no shader");
+    const auto preparedCount = [&] {
+        ShaderPreparationTransaction transaction;
+        return transaction.Read(*snapshot).entries.size();
+    };
+    Require(preparedCount() == 1, "compute registration prepared a partial-workgroup variant before dispatch");
+
+    NarrowStoreOutputs outputs(3);
+    const auto dispatch = [&](std::size_t block, std::uint32_t threads) {
+        auto commands = NarrowStoreCommands(header, outputs.Block(block));
+        if (threads != Threads) {
+            commands[commands.size() - 4] = threads;
+            commands.back() |= 0x20u;
+        }
+        Packet packet{commands.data(), static_cast<std::uint32_t>(commands.size()), 0, {}};
+        Require(sceAgcDriverSubmitAcb(0x20, &packet) == 0, "compute dispatch failed");
+        AgcDriverWaitIdle_nid_postfix();
+        AgcDriverSuspendPoint_nid_postfix();
+        AgcDriverWaitIdle_nid_postfix();
+        outputs.Check(block, "compute thread coverage", threads);
+    };
+    dispatch(0, Threads);
+    Require(preparedCount() == 1, "a full-workgroup dispatch prepared another variant");
+    dispatch(1, Threads - 1);
+    Require(preparedCount() == 2, "the first partial-workgroup dispatch did not prepare its variant");
+    dispatch(2, Threads - 2);
+    Require(preparedCount() == 2, "a different partial size rebuilt the partial-workgroup variant");
+    AgcDriverShutdown_nid_postfix();
+}
 
 void AbiDeferredConcurrent() {
     Require(std::getenv("APS5_LAZY_SHADER_PREPARE") != nullptr, "lazy preparation is not enabled");
@@ -2154,6 +2193,11 @@ int main(int argc, char** argv) {
         Require(SetStdHandle(STD_ERROR_HANDLE, diagnosticError) != 0, "cannot retain native diagnostics during stderr capture");
 #endif
         const std::string_view abiMode = argc == 2 ? argv[1] : "";
+        if (abiMode == "--partial-workgroup") {
+            if (!OpenVulkanTestDevice()) return VulkanTestSkipped;
+            PartialWorkgroupPreparation();
+            return 0;
+        }
         const bool abiDeferred = abiMode == "--abi-deferred-compute" || abiMode == "--abi-deferred-concurrent" || abiMode == "--abi-deferred-pixel" || abiMode == "--abi-deferred-stages" || abiMode == "--abi-deferred-rectangle" || abiMode == "--abi-deferred-undecodable-state" || abiMode == "--abi-deferred-registration-failure" || abiMode == "--abi-deferred-vertex-inputs" || abiMode == "--abi-deferred-rectangle-pairs" || abiMode == "--abi-deferred-background-draw" || abiMode == "--abi-deferred-background-progress" || abiMode == "--abi-deferred-background-close";
         Require(argc == 1 || abiDeferred || (argc == 2 && (std::string_view(argv[1]) == "--indirect" || std::string_view(argv[1]) == "--fail-before-registration" || std::string_view(argv[1]) == "--deferred" || std::string_view(argv[1]) == "--deferred-undecodable" || std::string_view(argv[1]) == "--registered-workgroup" || std::string_view(argv[1]) == "--dispatch-ahead-prewarm" || std::string_view(argv[1]) == "--lazy")), "invalid test arguments");
         if (abiDeferred) {
