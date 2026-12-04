@@ -8,10 +8,10 @@
 #include <limits>
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <complex>
+#include <memory>
 #include <mutex>
 #include <numbers>
 #include <numeric>
@@ -28,9 +28,30 @@ constexpr int SCE_ACM_ERROR_BATCH_FULL = static_cast<int>(0x81940009);
 constexpr int SCE_ACM_ERROR_ALIGNMENT = static_cast<int>(0x8194000A);
 constexpr std::size_t ReverbDescriptorSize = 0x280;
 
-std::mutex g_mutex;
-std::unordered_map<AcmContextId, std::uint64_t> g_contexts;
-std::atomic<AcmContextId> g_nextContext{1};
+struct ContextState {
+    std::mutex mutex;
+    std::uint64_t completed = 0;
+    bool alive = true;
+};
+
+std::mutex g_contextMutex;
+std::unordered_map<AcmContextId, std::shared_ptr<ContextState>> g_contexts;
+AcmContextId g_nextContext = 1;
+
+std::shared_ptr<ContextState> FindContext(AcmContextId id) {
+    std::lock_guard lock(g_contextMutex);
+    const auto found = g_contexts.find(id);
+    return found == g_contexts.end() ? nullptr : found->second;
+}
+
+bool RemoveContext(AcmContextId id, ContextState& state) {
+    std::lock_guard stateLock(state.mutex);
+    if (!state.alive) return false;
+    state.alive = false;
+    std::lock_guard registryLock(g_contextMutex);
+    g_contexts.erase(id);
+    return true;
+}
 
 struct ReverbEntry {
     const void* samples;
@@ -866,57 +887,58 @@ int APS5_VABI sceAcm_ConvReverb_SharedInput_2() {
 
 int APS5_VABI sceAcmBatchStartBuffer(AcmContextId context, const void* batch_commands, size_t batch_size, AcmBatchError* batch_error, AcmBatchId* batch) {
     if (!batch || batch_error) return SCE_ACM_ERROR_BAD_POINTER;
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const auto state = g_contexts.find(context);
-    if (state == g_contexts.end()) return SCE_ACM_ERROR_BAD_CONTEXT;
-    return SubmitBatch(__func__, {const_cast<void*>(batch_commands), batch_size, batch_size}, state->second, batch);
+    const auto state = FindContext(context);
+    if (!state) return SCE_ACM_ERROR_BAD_CONTEXT;
+    std::lock_guard lock(state->mutex);
+    if (!state->alive) return SCE_ACM_ERROR_BAD_CONTEXT;
+    return SubmitBatch(__func__, {const_cast<void*>(batch_commands), batch_size, batch_size}, state->completed, batch);
 }
 
 int APS5_VABI sceAcmBatchStartBuffers(AcmContextId context, uint32_t mode, const AcmBatchInfo* const batch_info[], AcmBatchError* batch_error, AcmBatchId* batch) {
     if (!batch_info || !batch || batch_error) return SCE_ACM_ERROR_BAD_POINTER;
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const auto state = g_contexts.find(context);
-    if (state == g_contexts.end()) return SCE_ACM_ERROR_BAD_CONTEXT;
+    const auto state = FindContext(context);
+    if (!state) return SCE_ACM_ERROR_BAD_CONTEXT;
+    std::lock_guard lock(state->mutex);
+    if (!state->alive) return SCE_ACM_ERROR_BAD_CONTEXT;
     if (mode != 0) NotImplemented_nid_no_patch(__func__);
     const AcmBatchInfo* address = nullptr;
     AcmBatchInfo descriptor{};
     if (!loadGuest(address, batch_info) || !address || !loadGuest(descriptor, address)) return SCE_ACM_ERROR_BAD_POINTER;
-    return SubmitBatch(__func__, descriptor, state->second, batch);
+    return SubmitBatch(__func__, descriptor, state->completed, batch);
 }
 
 int APS5_VABI sceAcmBatchWait(AcmContextId context, AcmBatchId batch, uint32_t timeout) {
     (void)timeout;
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const auto state = g_contexts.find(context);
-    if (state == g_contexts.end()) return SCE_ACM_ERROR_BAD_CONTEXT;
-    if (batch == 0 || batch > state->second) NotImplemented_nid_no_patch(__func__);
+    const auto state = FindContext(context);
+    if (!state) return SCE_ACM_ERROR_BAD_CONTEXT;
+    std::lock_guard lock(state->mutex);
+    if (!state->alive) return SCE_ACM_ERROR_BAD_CONTEXT;
+    if (batch == 0 || batch > state->completed) NotImplemented_nid_no_patch(__func__);
     return 0;
 }
 
 int APS5_VABI sceAcmContextCreate(AcmContextId* context) {
     if (!context) return SCE_ACM_ERROR_BAD_POINTER;
-    AcmContextId id = g_nextContext.fetch_add(1, std::memory_order_relaxed);
-    while (id == 0) id = g_nextContext.fetch_add(1, std::memory_order_relaxed);
+    auto state = std::make_shared<ContextState>();
+    AcmContextId id;
     {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        g_contexts.emplace(id, 0);
+        std::lock_guard lock(g_contextMutex);
+        do {
+            id = g_nextContext++;
+        } while (id == 0 || g_contexts.contains(id));
+        g_contexts.emplace(id, state);
     }
     const bool copied = GuestCopyOut_nid_no_patch(context, &id, sizeof(id));
     if (!copied) {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        g_contexts.erase(id);
+        RemoveContext(id, *state);
         return SCE_ACM_ERROR_BAD_POINTER;
     }
     return 0;
 }
 
 int APS5_VABI sceAcmContextDestroy(AcmContextId context) {
-    if (context == 0) return SCE_ACM_ERROR_BAD_CONTEXT;
-    std::lock_guard<std::mutex> lock(g_mutex);
-    auto it = g_contexts.find(context);
-    if (it == g_contexts.end()) return SCE_ACM_ERROR_BAD_CONTEXT;
-    g_contexts.erase(it);
-    return 0;
+    const auto state = FindContext(context);
+    return state && RemoveContext(context, *state) ? 0 : SCE_ACM_ERROR_BAD_CONTEXT;
 }
 
 int APS5_VABI sceAcm_ConvReverb_SharedInput(AcmBatchInfo* batch, std::uint32_t mode, AcmReverbInput* input, std::uint32_t outputCount, const AcmReverbFilter* const* filters, const float* gains, const AcmReverbOutput* const* outputs) {
