@@ -588,33 +588,53 @@ void verifyRemainingDirectedF32() {
         target.supportedCapabilities = capabilities;
         target.supportedExtensions = extensions;
         target.fragmentShaderBarycentricEnabled = true;
+        target.hostInterpolationFirst = true;
         target.float32DenormPreserve = true;
         ShaderPixelStageInfo stagePixel{};
         stagePixel.interpolatorCount = 1u;
         stagePixel.interpolatorSettings[0] = 0x02u;
         stagePixel.wave32 = true;
-        stagePixel.inputAddr = 0x03u;
+        stagePixel.inputAddr = PixelInputBit(PixelInput::PerspectiveCenter);
         stagePixel.hasPerspectiveCenterVgpr = true;
         stagePixel.targetOutputMode[0] = 4u;
         stagePixel.targetExportMapping[0] = 0xfu;
-        const std::array<std::uint32_t, 5> psDraw{0xc8000001u, 0xc8010002u, 0xf800180fu, 0x00000000u, endProgram};
-        const std::array<std::uint32_t, 6> psDrawRuntime{roundMode(1), 0xc8000001u, 0xc8010002u, 0xf800180fu, 0x00000000u, endProgram};
-        const auto hasBarycentricBuiltin = [](const RecompileResult& compiled) {
+        const std::array<std::uint32_t, 5> psDraw{0xc8080000u, 0xc8090001u, 0xf800180fu, 0x02020202u, endProgram};
+        const std::array<std::uint32_t, 6> psDrawRuntime{roundMode(1), 0xc8080000u, 0xc8090001u, 0xf800180fu, 0x02020202u, endProgram};
+        const auto loadsBarycentricBuiltin = [](const RecompileResult& compiled) {
             const auto words = compiled.spirv.Words();
-            const std::string_view bytes(reinterpret_cast<const char*>(words.data()), words.size_bytes());
-            return bytes.find("interpolate_f32_mode_") != std::string_view::npos;
+            std::vector<std::uint32_t> barycentricPointers;
+            for (std::size_t offset = 5; offset < words.size();) {
+                const auto count = words[offset] >> 16u;
+                require(count != 0u && count <= words.size() - offset, "invalid SPIR-V instruction size");
+                const auto op = static_cast<spv::Op>(words[offset] & 0xffffu);
+                if (op == spv::OpDecorate && count == 4u && words[offset + 2u] == spv::DecorationBuiltIn &&
+                    (words[offset + 3u] == spv::BuiltInBaryCoordKHR || words[offset + 3u] == spv::BuiltInBaryCoordNoPerspKHR)) {
+                    barycentricPointers.push_back(words[offset + 1u]);
+                }
+                const bool readsPointer = op == spv::OpLoad || op == spv::OpAccessChain || op == spv::OpInBoundsAccessChain;
+                if (readsPointer && count >= 4u &&
+                    std::ranges::find(barycentricPointers, words[offset + 3u]) != barycentricPointers.end()) {
+                    if (op == spv::OpLoad) return true;
+                    barycentricPointers.push_back(words[offset + 2u]);
+                }
+                offset += count;
+            }
+            return false;
         };
         RecompileRequest request{{ShaderStage::Fragment, 0x30000, psDraw, 0, {}}, {32, 0, {}, std::nullopt, stagePixel, std::nullopt, {}}, target, {0, 0, 0, 128}, {}, false};
         request.context.floatMode = ShaderFloatMode{0x00u, true, true, false};
-        require(!hasBarycentricBuiltin(Recompile(request)), "round32=0 pixel shader must keep host interpolation");
+        const auto compiledNearest = Recompile(request);
+        require(!compiledNearest.barycentricEmulation.active && !loadsBarycentricBuiltin(compiledNearest) &&
+                    std::ranges::any_of(compiledNearest.fragmentParameters, [](const FragmentParameter& parameter) { return !parameter.perVertex; }),
+                "round32=0 pixel shader must keep host interpolation");
         request.context.floatMode = ShaderFloatMode{0x01u, true, true, false};
         const auto compiledDirected = Recompile(request);
-        require(!compiledDirected.barycentricEmulation.active && hasBarycentricBuiltin(compiledDirected),
+        require(!compiledDirected.barycentricEmulation.active && loadsBarycentricBuiltin(compiledDirected),
                 "directed p1/p2 f32 pixel shader must fall back to barycentric builtins on barycentric-capable target");
         request.shader = {ShaderStage::Fragment, 0x31000, psDrawRuntime, 0, {}};
         request.context.floatMode = ShaderFloatMode{0x00u, true, true, false};
         const auto compiledRuntime = Recompile(request);
-        require(!compiledRuntime.barycentricEmulation.active && hasBarycentricBuiltin(compiledRuntime),
+        require(!compiledRuntime.barycentricEmulation.active && loadsBarycentricBuiltin(compiledRuntime),
                 "runtime s_round_mode directed p1/p2 f32 pixel shader must fall back to barycentric builtins");
     }
 }
