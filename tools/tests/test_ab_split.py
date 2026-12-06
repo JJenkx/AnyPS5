@@ -92,14 +92,16 @@ class AbSplitTests(unittest.TestCase):
                 else:
                     self.assertEqual(result, {"mean": expected, "se": None, "sd": None, "n": 1})
 
-    def test_gaps_leave_phase_means_available_without_a_noise_estimate(self):
+    def test_gaps_preserve_complete_phase_means_without_a_noise_estimate(self):
         lines = [line.replace("phase B 1 ", "phase B 3 ")
                  .replace("phase A 2 ", "phase A 6 ")
                  .replace("phase B 3 begins at present 220", "phase B 7 begins at present 220")
                  for line in log()]
+        following = next(i for i, line in enumerate(lines) if line.startswith("[ab] phase A 6 begins"))
+        lines.insert(following, "[ab] phase A 4 begins at present 170 (t 65.000 s)\n")
         result = ab_split.split(lines)
         busy = next(row for row in result["metrics"] if row["metric"] == "GPU busy ms/frame")
-        self.assertEqual((busy["a"], busy["b"], busy["change"]), (105.0, 130.0, 25.0))
+        self.assertEqual((busy["a"], busy["b"], busy["change"]), (110.0, 130.0, 20.0))
         self.assertIsNone(busy["noise"])
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "gaps.log"
@@ -114,22 +116,36 @@ class AbSplitTests(unittest.TestCase):
                         self.assertEqual(rows, result["metrics"])
                         self.assertTrue(all(row["noise"] is None for row in rows))
                     else:
-                        self.assertRegex(run.stdout, r"GPU busy ms/frame +105\.00 +130\.00 +\+25\.00 +\+23\.8% +-")
+                        self.assertRegex(run.stdout, r"GPU busy ms/frame +110\.00 +130\.00 +\+20\.00 +\+18\.2% +-")
                         self.assertNotIn("(n 1)", run.stdout)
 
-    def test_missing_phase_boundary_omits_unverified_present_rate(self):
+    def test_missing_phase_boundary_omits_unverified_metrics(self):
         lines = log()
         missing_begin = next(i for i, line in enumerate(lines) if line.startswith("[ab] phase B 1 begins"))
         next_begin = next(i for i, line in enumerate(lines) if line.startswith("[ab] phase A 2 begins"))
         complete = ab_split.split(lines)["phases"]
-        incomplete = ab_split.split(lines[:missing_begin] + lines[next_begin:])["phases"]
+        without_phase = lines[:missing_begin] + lines[next_begin:]
+        without_begin = lines[:missing_begin] + lines[missing_begin + 1:]
+        without_markers = [line for line in lines if not line.startswith("[ab] phase B 1 ")]
 
         self.assertEqual(complete[0]["end_present"], 140)
-        self.assertIsNone(incomplete[0]["end_present"])
-        self.assertNotIn("presents/10s", incomplete[0]["metrics"])
-        self.assertNotIn("frame ms", incomplete[0]["metrics"])
-        self.assertEqual(incomplete[0]["metrics"]["GPU busy ms/frame"], complete[0]["metrics"]["GPU busy ms/frame"])
-        self.assertEqual(incomplete[1], complete[2])
+        self.assertEqual(complete[0]["clean_reports"]["present"], 2)
+        for partial in (without_phase, without_begin, without_markers):
+            incomplete = ab_split.split(partial)["phases"]
+            self.assertIsNone(incomplete[0]["end_present"])
+            self.assertEqual(incomplete[0]["metrics"], {})
+            self.assertEqual(set(incomplete[0]["clean_reports"].values()), {0})
+            self.assertEqual(incomplete[1], complete[2])
+
+    def test_dropped_ranges_in_unknown_phase_do_not_reject_later_phases(self):
+        lines = log()
+        missing = next(i for i, line in enumerate(lines) if line.startswith("[ab] phase B 1 begins"))
+        following = next(i for i, line in enumerate(lines) if line.startswith("[ab] phase A 2 begins"))
+        lines[missing:following] = [line.replace("0 ranges dropped", "1 ranges dropped")
+                                    for line in lines[missing:following] if not line.startswith("[ab] phase")]
+        phases = ab_split.split(lines)["phases"]
+        self.assertEqual(phases[0]["metrics"], {})
+        self.assertEqual(phases[1]["metrics"]["GPU busy ms/frame"], 110.0)
 
     def test_concatenated_runs_cannot_mix_phase_statistics(self):
         lines = log() + log()

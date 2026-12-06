@@ -11,7 +11,8 @@ DESCRIPTION = """Per-phase means of an in-run A/B (APS5_AB) log. The driver prin
 <n> (t <s> s)" when a phase starts and "[ab] phase <arm> <k> settled at present <n> (t <s> s)" APS5_AB_SETTLE seconds
 later; <arm> is A or B in the two-arm form and the arm's name in the multi-arm form. Each periodic report covers the time since the previous report of its kind, so a report counts for phase k
 only when the previous report of its kind came after phase k's settled line and the report came before phase k+1
-began. Presents per 10 s and frame time require both the settled line and the begin line of phase k+1. GPU busy
+began. If the next begin skips a phase index, omit periodic reports from the phase before the gap. Presents per
+10 s and frame time require both the settled line and the begin line of phase k+1. GPU busy
 and idle gaps per frame come from [present], GPU time per present from [gputime] (APS5_PROFILE_GPU), the committer and
 drains from [draw] pipelined, unlocked hook waits from [syncwait] (APS5_PROFILE_DRAW). The noise column compares
 each B phase with the mean of its neighbouring A phases, which cancels a linear drift: mean difference, standard
@@ -95,6 +96,7 @@ def parse_report(kind, text):
 def read_log(lines):
     config, phases, current = None, [], None
     previous = {kind: None for kind, _ in KINDS}
+    pending = {kind: [] for kind, _ in KINDS}
     unmatched_settlement = None
     for line_number, line in enumerate(lines, 1):
         text = line.rstrip("\r\n")
@@ -123,9 +125,12 @@ def read_log(lines):
                         raise ValueError("phase began before the previous phase boundary")
                     if index == current["index"] + 1:
                         current["end"] = point
+                        current["reports"] = parse_phase_reports(pending)
 
                 current = {"kind": kind, "index": index, "begin": point, "settled": None, "end": None,
                            "reports": {name: [] for name, _ in KINDS}}
+                for reports in pending.values():
+                    reports.clear()
                 unmatched_settlement = None
                 phases.append(current)
 
@@ -148,14 +153,21 @@ def read_log(lines):
             if report_line.match(text):
                 state = (current["index"], current["settled"] is not None) if current is not None else None
                 if state is not None and state[1] and previous[name] == state:
-                    report = parse_report(name, text)
-                    if report is not None:
-                        current["reports"][name].append(report)
+                    pending[name].append(text)
                 previous[name] = state
                 break
     if unmatched_settlement is not None:
         raise ValueError(unmatched_settlement)
+    if current is not None:
+        current["reports"] = parse_phase_reports(pending)
     return config, phases
+
+
+def parse_phase_reports(pending):
+    reports = {}
+    for name, lines in pending.items():
+        reports[name] = [report for text in lines if (report := parse_report(name, text)) is not None]
+    return reports
 
 
 def weighted(rows, value, weight):
