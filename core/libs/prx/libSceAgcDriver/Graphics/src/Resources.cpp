@@ -309,6 +309,12 @@ void FillDeviceFunctions(const Context& context, DeviceFunctions& functions) {
         functions.cmdSetStencilReference = context.lookup<PFN_vkCmdSetStencilReference>("vkCmdSetStencilReference");
     }
     functions.cmdBindVertexBuffers = context.Function<PFN_vkCmdBindVertexBuffers>("vkCmdBindVertexBuffers");
+    if (context.deviceProc != nullptr) {
+        functions.cmdBindVertexBuffers2 = reinterpret_cast<PFN_vkCmdBindVertexBuffers2>(context.deviceProc(context.device, "vkCmdBindVertexBuffers2"));
+        if (functions.cmdBindVertexBuffers2 == nullptr && context.graphicsPipelineLibrary) {
+            functions.cmdBindVertexBuffers2 = reinterpret_cast<PFN_vkCmdBindVertexBuffers2>(context.deviceProc(context.device, "vkCmdBindVertexBuffers2EXT"));
+        }
+    }
     functions.cmdBindIndexBuffer = context.Function<PFN_vkCmdBindIndexBuffer>("vkCmdBindIndexBuffer");
     functions.cmdDraw = context.Function<PFN_vkCmdDraw>("vkCmdDraw");
     functions.cmdDrawIndexed = context.Function<PFN_vkCmdDrawIndexed>("vkCmdDrawIndexed");
@@ -452,6 +458,8 @@ void CommandBatch::Submit() {
     submission.commandBufferCount = 1;
     submission.pCommandBuffers = &commands;
     timing.Mark("command_end");
+    if (context.recorder != nullptr) context.recorder->DrainSubmits();
+    else if (auto* active = Recorder::Active(); active != nullptr && active->Device() == context.device) active->DrainSubmits();
     DestroyDeferredAtIdle(context);
     Check(context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submission, fence), "vkQueueSubmit graphics");
     pending = true;

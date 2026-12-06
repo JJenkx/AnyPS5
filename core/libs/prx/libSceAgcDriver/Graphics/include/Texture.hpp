@@ -159,8 +159,12 @@ public:
         std::uint64_t changed;
     };
     static ReuseLookupCounts TakeReuseLookupCounts();
+    static std::uint64_t ReleaseGeneration() { return releaseGeneration.load(std::memory_order_acquire); }
     bool Released() const { return released.load(std::memory_order_acquire); }
-    void MarkReleased() { released.store(true, std::memory_order_release); }
+    void MarkReleased() {
+        released.store(true, std::memory_order_release);
+        releaseGeneration.fetch_add(1, std::memory_order_release);
+    }
 
 private:
     Texture(const Context& context, TextureDetiler& detiler, const GuestTextureResource& descriptor, VkComponentMapping components, std::span<const std::byte> snapshot, std::shared_ptr<Buffer> staging, bool depthCompare, bool layerRows, const VkClearColorValue* clear, std::optional<std::span<const std::uint32_t>> packedSlabs, std::span<const HostImportCopy> sources);
@@ -203,6 +207,7 @@ private:
     PerUseCopy perUseCopy = PerUseCopy::None;
     std::function<std::shared_ptr<Texture>()> reuseLookup;
     std::atomic<bool> released{false};
+    inline static std::atomic<std::uint64_t> releaseGeneration{0};
     bool copiedOnce = false;
     bool srgbExpand = false;
     GuestTextureResource sourceDescriptor{};
@@ -373,6 +378,7 @@ public:
     static void StoreReadbackBeforeLabel(const char* reason, VkDevice device = VK_NULL_HANDLE);
     static std::size_t StoreDrawnLinear(const char* reason);
     static void NoteFlip();
+    static bool HasDrawnLinear();
     static std::size_t StoreDrawnLinearTouching(const char* reason, const std::function<bool(std::uint64_t, std::uint64_t)>& touches, bool all);
     static bool AnyPending();
     static void FlushDumpSelected(const char* reason);

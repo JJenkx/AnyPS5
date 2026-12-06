@@ -695,7 +695,10 @@ public:
         function<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties")(context.physical, &properties);
         return properties;
     }
-    void WaitQueue() const { Check(context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(context.queue), "vkQueueWaitIdle"); }
+    void WaitQueue() const {
+        if (auto* active = Recorder::Active(); active != nullptr) active->DrainSubmits();
+        Check(context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(context.queue), "vkQueueWaitIdle");
+    }
     struct HeapUsage {
         std::uint64_t deviceLocal = 0;
         std::uint64_t host = 0;
@@ -5740,7 +5743,7 @@ private:
             contents.written[{write.dstSet, write.dstBinding}] += write.descriptorCount;
             for (std::uint32_t element = 0; element < write.descriptorCount; ++element) {
                 const auto key = std::pair{write.dstBinding, write.dstArrayElement + element};
-                if (write.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) contents.buffers[key] = write.pBufferInfo[element];
+                if (write.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || write.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) contents.buffers[key] = write.pBufferInfo[element];
                 else contents.images[key] = write.pImageInfo[element];
             }
         }
@@ -5884,8 +5887,10 @@ void drawSnapshotTableSetTests(const Device& device, Recorder& recorder) {
             const auto it = written.find({set, ShaderRecompiler::RuntimeAbi::ImageTableBinding});
             return it == written.end() ? 0u : it->second;
         };
-        Require(tableWrites(draw->allocation.set) == 1u, "the draw snapshot wrote the wrong number of image table descriptors into the vertex set");
-        Require(tableWrites(draw->fragmentAllocation.set) == 2u, "the draw snapshot wrote the wrong number of image table descriptors into the fragment set");
+        const auto vertexSet = draw->dynamicOnly ? (draw->cachedSet != VK_NULL_HANDLE ? draw->cachedSet : resources.Set()) : draw->allocation.set;
+        const auto fragmentSet = draw->dynamicOnly ? (draw->cachedFragmentSet != VK_NULL_HANDLE ? draw->cachedFragmentSet : resources.FragmentSet()) : draw->fragmentAllocation.set;
+        Require(tableWrites(vertexSet) == 1u, "the draw snapshot wrote the wrong number of image table descriptors into the vertex set");
+        Require(tableWrites(fragmentSet) == 2u, "the draw snapshot wrote the wrong number of image table descriptors into the fragment set");
         snapshots.Sync();
     }
     ClearCachedTextures(context.device);

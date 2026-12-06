@@ -1546,6 +1546,7 @@ void submitSettleBatch(const Context& context, HostImports& state) {
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &batch.commands;
+    if (auto* recorder = Recorder::Active()) recorder->DrainSubmits();
     if ((result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submit, batch.fence)) != VK_SUCCESS) return fail("vkQueueSubmit (settle batch)");
     batch.busy = true;
     state.settlesSubmitted += batch.bases.size();
@@ -4922,7 +4923,58 @@ void ClearImageMirrors(VkDevice device) {
     }
 }
 
+namespace {
+
+struct UnregisteredImportCache {
+    struct Entry {
+        VkDevice device = VK_NULL_HANDLE;
+        std::uint64_t base = 0;
+        std::uint64_t end = 0;
+        std::uint64_t generation = 0;
+        std::shared_ptr<HostImport> import;
+    };
+    std::mutex mutex;
+    std::array<Entry, 64> entries{};
+    std::size_t nextSlot = 0;
+
+    std::shared_ptr<HostImport> Find(VkDevice device, std::uint64_t base, std::uint64_t end, std::uint64_t generation) {
+        std::lock_guard lock(mutex);
+        for (const auto& e : entries) {
+            if (e.import != nullptr && e.device == device && e.base == base && e.end == end && e.generation == generation) return e.import;
+        }
+        return nullptr;
+    }
+
+    void Insert(VkDevice device, std::uint64_t base, std::uint64_t end, std::uint64_t generation, std::shared_ptr<HostImport> import) {
+        std::lock_guard lock(mutex);
+        for (auto& e : entries) {
+            if (e.device == device && e.base == base && e.end == end) {
+                e.generation = generation;
+                e.import = std::move(import);
+                return;
+            }
+        }
+        entries[nextSlot] = {device, base, end, generation, std::move(import)};
+        nextSlot = (nextSlot + 1u) % entries.size();
+    }
+
+    void Clear(VkDevice device) {
+        std::lock_guard lock(mutex);
+        for (auto& e : entries) {
+            if (device == VK_NULL_HANDLE || e.device == device) e = {};
+        }
+    }
+};
+
+UnregisteredImportCache& unregisteredImportCache() {
+    static UnregisteredImportCache cache;
+    return cache;
+}
+
+}
+
 void ClearHostImports(VkDevice device) {
+    unregisteredImportCache().Clear(device);
     clearCarriedShadows(device);
     clearPassShadows(device);
     auto& state = Imports();
@@ -5039,6 +5091,7 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
             VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
             submit.commandBufferCount = 1;
             submit.pCommandBuffers = &buffer;
+            if (auto* recorder = Recorder::Active()) recorder->DrainSubmits();
             if ((probe.result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submit, fence)) != VK_SUCCESS) return "vkQueueSubmit";
             submitted = true;
             if ((probe.result = context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &fence, VK_TRUE, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences";
@@ -5626,6 +5679,8 @@ std::shared_ptr<HostImport> UnregisteredHostImport(const Context& context, std::
     if (alignment == 0 || bytes == 0 || address > std::numeric_limits<std::uint64_t>::max() - bytes - 2 * alignment) return nullptr;
     const auto base = address / alignment * alignment;
     const auto end = (address + bytes + alignment - 1) / alignment * alignment;
+    const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+    if (auto cached = unregisteredImportCache().Find(context.device, base, end, generation); cached != nullptr) return cached;
     if (const auto range = GuestAllocations::GuestAllocationsLookup_nid_postfix(static_cast<std::uintptr_t>(base), true); range != nullptr && range->address < end) return nullptr;
 #ifdef _WIN32
     const void* allocation = nullptr;
@@ -5644,7 +5699,9 @@ std::shared_ptr<HostImport> UnregisteredHostImport(const Context& context, std::
     VkResult failure = VK_SUCCESS;
     if (createHostPointerImport(context, entry, failure) != nullptr) return nullptr;
     auto holder = std::make_shared<RetiredImport>(context.device, context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer"), context.Function<PFN_vkFreeMemory>("vkFreeMemory"), made.extract(base));
-    return std::shared_ptr<HostImport>(holder, &holder->node.mapped());
+    auto result = std::shared_ptr<HostImport>(holder, &holder->node.mapped());
+    unregisteredImportCache().Insert(context.device, base, end, generation, result);
+    return result;
 }
 
 bool ImportMappedRanges(const Context& context, const GuestAllocations::Mapped& ranges, std::uint64_t generation, bool adoptDevice) {

@@ -40,7 +40,7 @@ inline bool CaptureRegisteredViewsCurrent(std::span<const ShaderRecompiler::Regi
     return true;
 }
 
-inline constexpr std::size_t MaxDispatchVariants = 8;
+inline constexpr std::size_t MaxDispatchVariants = 16;
 
 struct DispatchVariant {
 
@@ -67,12 +67,14 @@ struct DispatchVariant {
     std::uint64_t relocatableWords = 0;
     std::uint64_t userWordsWalked = 0;
     std::uint64_t valueWords = 0;
+    std::uint64_t vertexTableWords = 0;
     std::vector<std::array<std::uint32_t, 3>> valueSlots;
     std::vector<std::array<std::uint32_t, 3>> descriptorPatches;
     std::uint64_t calleeWords = 0;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> calleeReads;
     std::shared_ptr<DispatchVariant> donor;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> shaderDataPatches;
+    std::vector<std::uint32_t> dispatchUserData;
     std::uint64_t userDataMask = ~std::uint64_t{0};
     std::shared_ptr<const ShaderRecompiler::ShaderVertexStageInfo> vertexInfo;
 
