@@ -2156,6 +2156,64 @@ void TestResampleMp3(std::uint32_t context) {
     for (const std::uint32_t instance : {plain, faster, slower}) Require(sceAjmInstanceDestroy(context, instance) == 0);
 }
 
+void TestMp3ResampledFormatChange(std::uint32_t context) {
+    constexpr std::size_t monoPacketBytes = 96;
+    constexpr std::size_t frameSamples = 1152;
+    constexpr std::size_t outputFrames = (frameSamples - 3) / 2 + 1;
+    constexpr std::int16_t sentinel = -12345;
+    const std::uint8_t stereo44Header[] = {0xFF, 0xFB, 0x90, 0x04};
+    const std::uint8_t stereo48Header[] = {0xFF, 0xFB, 0x94, 0x04};
+    const auto stereo44 = Mp3Frame(stereo44Header, sizeof(stereo44Header), 417);
+    const auto stereo48 = Mp3Frame(stereo48Header, sizeof(stereo48Header), 384);
+    const auto createResampler = [&] {
+        std::uint32_t instance = 0;
+        Require(sceAjmInstanceCreate(context, 0, 0, &instance) == 0);
+        std::vector<std::uint8_t> batch(4096);
+        AjmBatchInfo info{};
+        std::int64_t result[2] = {-1, -1};
+        Require(sceAjmBatchInitialize(batch.data(), batch.size(), &info) == 0);
+        Require(sceAjmBatchJobSetResampleParameters(&info, instance, 2.0f, 1, result) == 0);
+        Submit(context, info);
+        Require(result[0] == 0);
+        return instance;
+    };
+    const auto transition = createResampler();
+    std::vector<std::uint8_t> mixed(MP3_MONO, MP3_MONO + monoPacketBytes);
+    mixed.insert(mixed.end(), stereo44.begin(), stereo44.end());
+    std::vector<std::int16_t> pcm(2 * outputFrames + 1, sentinel);
+    DecodeSideband first{};
+    RunDecode(context, transition, mixed.data(), mixed.size(), pcm.data(), pcm.size() * sizeof(pcm[0]), first);
+    Require(first.result == 0 && first.inputConsumed == monoPacketBytes &&
+            first.outputWritten == outputFrames * sizeof(pcm[0]) && pcm[outputFrames] == sentinel);
+    for (const auto* packet : {&stereo44, &stereo48}) {
+        std::fill(pcm.begin(), pcm.end(), sentinel);
+        DecodeSideband next{};
+        RunDecode(context, transition, packet->data(), packet->size(), pcm.data(), pcm.size() * sizeof(pcm[0]), next);
+        Require(next.result == 0 && next.inputConsumed == packet->size() &&
+                next.outputWritten == 2 * outputFrames * sizeof(pcm[0]) && pcm.back() == sentinel);
+    }
+    Require(sceAjmInstanceDestroy(context, transition) == 0);
+
+    const auto pending = createResampler();
+    DecodeSideband shortStereo{};
+    RunDecode(context, pending, stereo44.data(), stereo44.size(), pcm.data(), 2 * sizeof(pcm[0]), shortStereo);
+    Require(shortStereo.result == 0 && shortStereo.inputConsumed == stereo44.size() &&
+            shortStereo.outputWritten == 2 * sizeof(pcm[0]));
+    pcm[0] = sentinel;
+    DecodeSideband blocked{};
+    RunDecode(context, pending, MP3_MONO, monoPacketBytes, pcm.data(), sizeof(pcm[0]), blocked);
+    Require(blocked.result == 0x10 && blocked.inputConsumed == 0 && blocked.outputWritten == 0 && pcm[0] == sentinel);
+    DecodeSideband drained{};
+    RunDecode(context, pending, MP3_MONO, monoPacketBytes, pcm.data(), pcm.size() * sizeof(pcm[0]), drained);
+    Require(drained.result == 0 && drained.inputConsumed == 0 &&
+            drained.outputWritten == 2 * (outputFrames - 1) * sizeof(pcm[0]));
+    DecodeSideband resumed{};
+    RunDecode(context, pending, MP3_MONO, monoPacketBytes, pcm.data(), pcm.size() * sizeof(pcm[0]), resumed);
+    Require(resumed.result == 0 && resumed.inputConsumed == monoPacketBytes &&
+            resumed.outputWritten == outputFrames * sizeof(pcm[0]) && resumed.totalDecodedSamples == 2 * frameSamples);
+    Require(sceAjmInstanceDestroy(context, pending) == 0);
+}
+
 void TestResampleParametersEx(std::uint32_t context) {
     std::uint32_t plain = 0;
     std::uint32_t extended = 0;
@@ -3357,6 +3415,7 @@ int main(int argc, char** argv) {
     TestM4aacInitialize(context);
     TestResampleOpus(context);
     TestResampleMp3(context);
+    TestMp3ResampledFormatChange(context);
     TestResampleParametersEx(context);
     TestBuildersWithoutBuffers(context);
     TestResampleAt9(context);

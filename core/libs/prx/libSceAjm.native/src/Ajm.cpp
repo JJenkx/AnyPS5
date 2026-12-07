@@ -733,14 +733,17 @@ double CatmullRom(double p0, double p1, double p2, double p3, double t) {
     return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
 }
 
+bool ResamplerCanProduce(const Resampler& resampler, std::size_t availableFrames) {
+    return availableFrames > 2 && resampler.position < static_cast<double>(availableFrames - 2);
+}
+
 void ResamplerProduce(Instance& instance, PcmOutputs& outputs, std::size_t channels, std::uint32_t encoding, std::size_t sampleBytes) {
     auto& resampler = instance.resampler;
     if (resampler.frames.empty() || channels == 0) return;
     const std::size_t frameBytes = channels * sampleBytes;
     const std::size_t available = resampler.frames.size() / channels;
     std::vector<std::uint8_t> frame(frameBytes);
-    while (outputs.Room() >= frameBytes) {
-        if (available <= 2 || resampler.position >= static_cast<double>(available - 2)) break;
+    while (outputs.Room() >= frameBytes && ResamplerCanProduce(resampler, available)) {
         const auto index = static_cast<std::size_t>(resampler.position);
         const double t = resampler.position - static_cast<double>(index);
         for (std::size_t channel = 0; channel < channels; ++channel) {
@@ -1160,7 +1163,15 @@ void RunMp3(Instance& instance, const JobHeader& job, const AjmBuffer* inputs, c
             result |= AJM_RESULT_PARTIAL_INPUT;
             break;
         }
-        if (pcmOutputs.Room() < (Resampling(instance) ? 1 : frame.samples) * frame.channels * sampleBytes) {
+        const bool formatChanged = instance.mp3Channels != frame.channels || instance.mp3SampleRate != frame.sampleRate;
+        const bool discardHistory = formatChanged && !instance.resampler.frames.empty();
+        if (formatChanged && pcmOutputs.produced != 0) break;
+        if (discardHistory && ResamplerCanProduce(instance.resampler, instance.resampler.frames.size() / instance.mp3Channels)) {
+            if (!progressed) result |= AJM_RESULT_NOT_ENOUGH_ROOM;
+            break;
+        }
+        const bool resamplingNext = discardHistory ? instance.resampler.ratio != 1.0f || instance.resampler.change != 0.0f : Resampling(instance);
+        if (pcmOutputs.Room() < (resamplingNext ? 1 : frame.samples) * frame.channels * sampleBytes) {
             if (frames == 0 && pcmOutputs.produced == 0) result |= AJM_RESULT_NOT_ENOUGH_ROOM;
             break;
         }
@@ -1169,16 +1180,13 @@ void RunMp3(Instance& instance, const JobHeader& job, const AjmBuffer* inputs, c
             if (!progressed) throw std::runtime_error("AJM job input is unreadable");
             break;
         }
-        if (pcmOutputs.produced != 0 && (instance.mp3Channels != frame.channels || instance.mp3SampleRate != frame.sampleRate)) break;
-        if (!instance.resampler.frames.empty() && instance.mp3Channels != frame.channels) {
-            NotImplemented_nid_no_patch("AJM MP3 channel change while the resampler still holds samples");
-        }
         packet->data = frameBytes.data();
         packet->size = static_cast<int>(frame.bytes);
         if (avcodec_send_packet(instance.mp3, packet.get()) < 0) {
             result |= AJM_RESULT_INVALID_DATA;
             break;
         }
+        if (discardHistory) ClearResampler(instance);
         consumed += frame.bytes;
         ++frames;
         instance.mp3Channels = frame.channels;
